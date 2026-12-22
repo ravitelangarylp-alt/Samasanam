@@ -51,7 +51,7 @@ var SUP_PRATYAYA = {
 };
 
 // Google Apps Script (Claude backend) endpoint
-var CLAUDE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyhfOXVv1g-5rN5Cw3z_SCu69KnseRyUXtUyzAnQe3bjPt5vu5bcc2umYNXDQuU8bC2/exec";
+var CLAUDE_SCRIPT_URL = "/api/samasa";
 
 var VIBHAKTI_NAMES_SA = {
   0: "अव्ययम् (Indeclinable)",
@@ -590,7 +590,6 @@ function isValidPratipadika(stem) {
   return false;
 }
 
-// Comprehensive Morphological Analyzer (Resolves 5th/6th ambiguity for सीतायाः, राज्ञः, etc.)
 function analyzeWord(surfaceWord) {
   var clean = surfaceWord.trim();
   var analyses = [];
@@ -618,7 +617,6 @@ function analyzeWord(surfaceWord) {
     analyses.push({ surface: "शरदा", pratipadika: "शरद्", vibhakti: 3, vachana: 1, linga: "S", artha: "शरत्कालेन (By autumn)" });
   }
 
-  // Check Built-in Declensions
   Object.keys(BUILTIN_DECLENSIONS).forEach(function(stem) {
     var table = BUILTIN_DECLENSIONS[stem];
     Object.keys(table).forEach(function(vNum) {
@@ -634,14 +632,12 @@ function analyzeWord(surfaceWord) {
     });
   });
 
-  // Check Lexicon Index
   if (formIndex.has(clean)) {
     formIndex.get(clean).forEach(function(item) {
       analyses.push(Object.assign({}, item, { surface: clean }));
     });
   }
 
-  // Always run heuristic morphology for 6th/5th case endings if not already having Vibhakti 6
   var hasVibhakti6 = analyses.some(function(a) { return a.vibhakti === 6; });
   var guessed = guessMorphology(clean);
   if (analyses.length === 0) {
@@ -658,7 +654,6 @@ function analyzeWord(surfaceWord) {
 function guessMorphology(word) {
   var guesses = [];
 
-  // 6th Vibhakti Ekavachana & Bahuvachana patterns
   if (word.endsWith("स्य")) {
     guesses.push({ surface: word, pratipadika: word.slice(0, -2), vibhakti: 6, vachana: 1, artha: "" });
   }
@@ -694,12 +689,10 @@ function guessMorphology(word) {
     guesses.push({ surface: word, pratipadika: stemPl6, vibhakti: 6, vachana: 3, artha: "" });
   }
 
-  // 5th Vibhakti
   if (word.endsWith("ात्")) {
     guesses.push({ surface: word, pratipadika: word.slice(0, -2), vibhakti: 5, vachana: 1, artha: "" });
   }
 
-  // 7th Vibhakti
   if (word.endsWith("ेषु") || word.endsWith("सु") || word.endsWith("षु")) {
     var stem7Pl = word.replace(/(ेषु|षु|सु)$/, "");
     guesses.push({ surface: word, pratipadika: stem7Pl, vibhakti: 7, vachana: 3, artha: "" });
@@ -711,7 +704,6 @@ function guessMorphology(word) {
     guesses.push({ surface: word, pratipadika: word.slice(0, -1), vibhakti: 7, vachana: 1, artha: "" });
   }
 
-  // 4th Vibhakti
   if (word.endsWith("ाय")) {
     guesses.push({ surface: word, pratipadika: word.slice(0, -2), vibhakti: 4, vachana: 1, artha: "" });
   }
@@ -719,7 +711,6 @@ function guessMorphology(word) {
     guesses.push({ surface: word, pratipadika: word.slice(0, -5), vibhakti: 4, vachana: 3, artha: "" });
   }
 
-  // 3rd Vibhakti
   if (word.endsWith("ेन") || word.endsWith("ेण")) {
     guesses.push({ surface: word, pratipadika: word.slice(0, -2), vibhakti: 3, vachana: 1, artha: "" });
   }
@@ -733,7 +724,6 @@ function guessMorphology(word) {
     guesses.push({ surface: word, pratipadika: word.slice(0, -2), vibhakti: 3, vachana: 1, artha: "" });
   }
 
-  // 2nd & 1st Vibhakti
   if (word.endsWith("म्") || word.endsWith("ं")) {
     var stem2 = word.replace(/(म्|ं)$/, "");
     guesses.push({ surface: word, pratipadika: stem2, vibhakti: 2, vachana: 1, artha: "" });
@@ -794,11 +784,11 @@ function showLoadingIndicator(actionLabel) {
 }
 
 function renderClaudeResult(action, payload, textResponse) {
+  console.log("===== RAW AI BACKEND RESPONSE =====", textResponse);
   var resBox = document.getElementById("resultSection");
   resBox.innerHTML = "";
   resBox.style.display = "block";
 
-  // Step 1: Extract content between tags
   const sanskritMatch = textResponse.match(/<sanskrit>([\s\S]*?)<\/sanskrit>/i);
   const englishMatch = textResponse.match(/<english>([\s\S]*?)<\/english>/i);
 
@@ -808,7 +798,6 @@ function renderClaudeResult(action, payload, textResponse) {
     return;
   }
 
-  // Step 2: Store extracted HTML safely
   window.sanskritHtml = sanskritMatch[1].trim();
   window.englishHtml = englishMatch ? englishMatch[1].trim() : "English translation not available.";
 
@@ -816,7 +805,6 @@ function renderClaudeResult(action, payload, textResponse) {
   var hdr = el("div", "result-header");
   hdr.appendChild(el("span", "badge-success", "✓ " + (action === "Combine" ? "समास-सिद्धिः (Valid Samāsa)" : "विग्रह-विश्लेषणम् (Vigraha Analysis)")));
   
-  // Toggle Button
   var toggleBtn = el("button", "lang-toggle-btn", "Switch to English");
   toggleBtn.id = "langToggle";
   hdr.appendChild(toggleBtn);
@@ -834,7 +822,6 @@ function renderClaudeResult(action, payload, textResponse) {
   var pBox = el("div", "prakriya-box");
   pBox.appendChild(el("h4", "", "📜 प्रक्रिया-सोपानानि (Derivation Steps):"));
 
-  // Step 3: Set default UI
   var contentArea = el("div", "prakriya-container");
   contentArea.id = "outputDiv";
   contentArea.innerHTML = window.sanskritHtml;
@@ -844,7 +831,6 @@ function renderClaudeResult(action, payload, textResponse) {
   resBox.appendChild(card);
   resBox.scrollIntoView({ behavior: "smooth" });
 
-  // Step 4: Language Toggle Logic
   toggleBtn.onclick = function() {
     if (contentArea.innerHTML === window.sanskritHtml) {
         contentArea.innerHTML = window.englishHtml;
@@ -961,7 +947,6 @@ function runSamasaEngine() {
     return;
   }
 
-  // Prefer Exact / Non-modal matches first if multiple rules match
   matchedCandidates.sort(function(a, b) {
     return Number(a.check.needsModal) - Number(b.check.needsModal);
   });
@@ -999,30 +984,28 @@ function evaluateRuleOnPair(rule, pAna, uAna) {
     return { isMatch: false };
   }
 
-  // Safe navigation using explicit checks to prevent TypeError
-  if (!rule || !rule.purva) return { isMatch: false };
-
-  if (rule.purva.exact_word) {
-    if (pAna.pratipadika !== rule.purva.exact_word && pAna.surface !== rule.purva.exact_word) {
+// Safe navigation using optional chaining
+  if (rule?.purva?.exact_word) {
+    if (pAna.pratipadika !== rule?.purva?.exact_word && pAna.surface !== rule?.purva?.exact_word) {
       return { isMatch: false };
     }
-  } else if (rule.purva.vibhakti && pAna.vibhakti !== rule.purva.vibhakti) {
+  } else if (rule?.purva?.vibhakti && pAna.vibhakti !== rule?.purva?.vibhakti) {
     return { isMatch: false };
   }
 
-  if (rule.purva.pratipadika && pAna.pratipadika !== rule.purva.pratipadika) {
+  if (rule?.purva?.pratipadika && pAna.pratipadika !== rule?.purva?.pratipadika) {
     return { isMatch: false };
   }
 
-  if (rule.purva.allowed_stems && rule.purva.allowed_stems.indexOf(pAna.pratipadika) === -1) {
+  if (rule?.purva?.allowed_stems && rule?.purva?.allowed_stems.indexOf(pAna.pratipadika) === -1) {
     return { isMatch: false };
   }
 
-  if (rule.purva.category === "kalavachaka" && !isKalavachaka(pAna)) {
+  if (rule?.purva?.category === "kalavachaka" && !isKalavachaka(pAna)) {
     return { isMatch: false };
   }
 
-  var uttaraType = rule.uttara && rule.uttara.match_type;
+  var uttaraType = rule?.uttara?.match_type;
   if (!uttaraType) return { isMatch: false };
 
   if (uttaraType === "exact_pratipadika") {
@@ -1072,24 +1055,24 @@ function evaluateRuleOnPair(rule, pAna, uAna) {
 
 function getRejectionReason(rule, pAnalyses, uAna) {
   var pAna = pAnalyses[0];
-  if (!rule || !rule.purva) return "नियमः न प्राप्तः (Rule not found).";
+  if (!rule || !rule.purva) return "नियमः न प्राप्तः (Rule or Purvapada missing).";
   
-  if (rule.purva.exact_word && pAna.surface !== rule.purva.exact_word) {
-    return "पूर्वपदं '" + rule.purva.exact_word + "' इति अपेक्षितम् (Expected Purvapada: '" + rule.purva.exact_word + "').";
+  if (rule?.purva?.exact_word && pAna.surface !== rule?.purva?.exact_word) {
+    return "पूर्वपदं '" + rule?.purva?.exact_word + "' इति अपेक्षितम् (Expected Purvapada: '" + rule?.purva?.exact_word + "').";
   }
-  if (rule.purva.vibhakti) {
-    var hasReqVib = pAnalyses.some(function(a) { return a.vibhakti === rule.purva.vibhakti; });
+  if (rule?.purva?.vibhakti) {
+    var hasReqVib = pAnalyses.some(function(a) { return a.vibhakti === rule?.purva?.vibhakti; });
     if (!hasReqVib) {
-      return "पूर्वपदे " + VIBHAKTI_NAMES_SA[rule.purva.vibhakti] + " अपेक्षिता (Purvapada is not in Vibhakti " + rule.purva.vibhakti + ").";
+      return "पूर्वपदे " + VIBHAKTI_NAMES_SA[rule?.purva?.vibhakti] + " अपेक्षिता (Purvapada is not in Vibhakti " + rule?.purva?.vibhakti + ").";
     }
   }
-  if (rule.purva.allowed_stems && rule.purva.allowed_stems.indexOf(pAna.pratipadika) === -1) {
+  if (rule?.purva?.allowed_stems && rule?.purva?.allowed_stems.indexOf(pAna.pratipadika) === -1) {
     return "पूर्वपदं स्तोक/अन्तिक/दूर/कृच्छ्र-वाचकं नास्ति (Purvapada not in 2.1.39 list).";
   }
-  if (rule.purva.pratipadika && pAna.pratipadika !== rule.purva.pratipadika) {
-    return "पूर्वपदं '" + rule.purva.pratipadika + "' इति अपेक्षितम् (Purvapada must be '" + rule.purva.pratipadika + "').";
+  if (rule?.purva?.pratipadika && pAna.pratipadika !== rule?.purva?.pratipadika) {
+    return "पूर्वपदं '" + rule?.purva?.pratipadika + "' इति अपेक्षितम् (Purvapada must be '" + rule?.purva?.pratipadika + "').";
   }
-  if (rule.purva.category === "kalavachaka" && !isKalavachaka(pAna)) {
+  if (rule?.purva?.category === "kalavachaka" && !isKalavachaka(pAna)) {
     return "पूर्वपदं '" + pAna.pratipadika + "' कालवाचकं नास्ति (Purvapada is not a time-denoting word).";
   }
   return "उत्तरपदम् '" + uAna.pratipadika + "' अस्य सूत्रस्य शर्तं न पूरयति (Uttarapada does not satisfy this rule's condition).";
@@ -1313,7 +1296,7 @@ function runVigrahaEngine() {
 
     candidateStems.forEach(function(actualStem) {
       rulesData.forEach(function(rule) {
-        var reqVibhakti = rule.purva.vibhakti || 0;
+        var reqVibhakti = rule?.purva?.vibhakti || 0;
         var fakePAna = {
           surface: getInflectedForm(actualStem, reqVibhakti),
           pratipadika: actualStem,
