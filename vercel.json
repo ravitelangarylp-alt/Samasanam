@@ -1,0 +1,7 @@
+{
+  "functions": {
+    "api/samasa.js": {
+      "maxDuration": 60
+    }
+  }
+}
