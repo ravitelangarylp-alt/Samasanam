@@ -27,6 +27,7 @@ module.exports = async function handler(req, res) {
 async function handleGeminiRequest(type, payload) {
   const geminiKey = process.env.GEMINI_API_KEY;
   if (!geminiKey) {
+    console.error("Missing GEMINI_API_KEY");
     return "ERROR: GEMINI_API_KEY not configured in Vercel Environment Variables.";
   }
 
@@ -39,10 +40,27 @@ async function handleGeminiRequest(type, payload) {
     "gemini-flash-latest"
   ];
 
+  const deadline = Date.now() + 48000;
   let lastError = "";
 
   for (const model of models) {
+    const remaining = deadline - Date.now();
+    if (remaining < 4000) {
+      console.log(`Stopping fallback loop; only ${remaining}ms left`);
+      break;
+    }
+
+    const timeoutMs = Math.min(18000, remaining);
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`;
+
+    const generationConfig = { temperature: 0.2 };
+    if (model.includes("2.5-flash")) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const startedAt = Date.now();
 
     try {
       const response = await fetch(url, {
@@ -50,27 +68,36 @@ async function handleGeminiRequest(type, payload) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.2 }
-        })
+          generationConfig
+        }),
+        signal: controller.signal
       });
 
+      const elapsed = Date.now() - startedAt;
       const responseText = await response.text();
+      console.log(`[${model}] status=${response.status} elapsed=${elapsed}ms`);
 
       if (response.ok) {
         return extractGeminiText(responseText);
       }
 
-      lastError = `ERROR (${model} - ${response.status}): ${responseText}`;
+      lastError = `ERROR (${model} - ${response.status}): ${responseText.slice(0, 300)}`;
+      console.error(lastError);
 
-      if (![503, 429, 404].includes(response.status)) {
+      if (![503, 429, 404, 400].includes(response.status)) {
         break;
       }
     } catch (err) {
-      lastError = `ERROR (${model}): ${err.message}`;
+      const elapsed = Date.now() - startedAt;
+      const reason = err.name === "AbortError" ? `timeout after ${timeoutMs}ms` : err.message;
+      lastError = `ERROR (${model}): ${reason}`;
+      console.error(`[${model}] ${reason} (elapsed=${elapsed}ms)`);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
-  return lastError;
+  return lastError || "ERROR: All Gemini models failed or timed out.";
 }
 
 function extractGeminiText(responseBody) {
