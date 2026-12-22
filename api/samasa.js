@@ -1,3 +1,7 @@
+const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+let cachedModels = null;
+let cachedAt = 0;
+
 module.exports = async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -24,6 +28,109 @@ module.exports = async function handler(req, res) {
   return res.status(200).json({ result });
 };
 
+async function discoverModels(geminiKey) {
+  if (cachedModels && cachedModels.length > 0 && Date.now() - cachedAt < CACHE_TTL_MS) {
+    return cachedModels;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${geminiKey}`;
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) {
+      console.error(`[ListModels] status=${response.status}`);
+      return ["gemini-flash-latest"];
+    }
+
+    const data = await response.json();
+    const excludePattern = /(embedding|imagen|veo|lyria|tts|audio|transcribe|aqa|robotics|computer-use|live|dialog|image|deep-research|bisect|learnlm|customtools)/i;
+
+    const candidates = (data.models || [])
+      .filter((m) => {
+        const methods = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+        const id = (m.name || "").replace(/^models\//, "");
+        return methods.includes("generateContent") && /^gemini-/i.test(id) && !excludePattern.test(id);
+      })
+      .map((m) => (m.name || "").replace(/^models\//, ""));
+
+    const scoreModel = (id) => {
+      let score = 0;
+      if (/flash/i.test(id)) score += 1000;
+      else if (/pro/i.test(id)) score += 200;
+
+      if (/lite/i.test(id)) score -= 5;
+      if (/latest$/i.test(id)) score += 30;
+      if (/(preview|exp)/i.test(id)) score -= 100;
+      if (/thinking/i.test(id)) score -= 200;
+
+      const vMatch = id.match(/gemini-(\d+(?:\.\d+)?)/i);
+      if (vMatch) score += parseFloat(vMatch[1]) * 10;
+
+      return score;
+    };
+
+    const sorted = Array.from(new Set(candidates)).sort((a, b) => scoreModel(b) - scoreModel(a));
+    if (sorted.length > 0) {
+      cachedModels = sorted.slice(0, 8);
+      cachedAt = Date.now();
+      console.log("[ListModels] Using models:", JSON.stringify(cachedModels));
+      return cachedModels;
+    }
+  } catch (err) {
+    console.error("[ListModels] failed:", err.message);
+  } finally {
+    clearTimeout(timer);
+  }
+
+  return ["gemini-flash-latest"];
+}
+
+async function callModel(model, prompt, geminiKey, timeoutMs) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`;
+  const generationConfig = { temperature: 0.2 };
+  if (/2\.5-flash/i.test(model) && !/lite/i.test(model)) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const startedAt = Date.now();
+
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig
+      }),
+      signal: controller.signal
+    });
+
+    const elapsed = Date.now() - startedAt;
+    const responseText = await response.text();
+    console.log(`[${model}] status=${response.status} elapsed=${elapsed}ms`);
+
+    if (response.ok) {
+      return { ok: true, text: extractGeminiText(responseText) };
+    }
+
+    const errMsg = `ERROR (${model} - ${response.status}): ${responseText.slice(0, 300)}`;
+    console.error(errMsg);
+    return { ok: false, status: response.status, error: errMsg };
+  } catch (err) {
+    const elapsed = Date.now() - startedAt;
+    const reason = err.name === "AbortError" ? `timeout after ${timeoutMs}ms` : err.message;
+    const errMsg = `ERROR (${model}): ${reason}`;
+    console.error(`[${model}] ${reason} (elapsed=${elapsed}ms)`);
+    return { ok: false, status: 0, error: errMsg };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function handleGeminiRequest(type, payload) {
   const geminiKey = process.env.GEMINI_API_KEY;
   if (!geminiKey) {
@@ -32,72 +139,42 @@ async function handleGeminiRequest(type, payload) {
   }
 
   const prompt = getPaninianSystemPrompt() + "\n\n" + buildUserPrompt(type, payload);
-
-  const models = [
-    "gemini-2.5-flash",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
-    "gemini-flash-latest"
-  ];
-
-  const deadline = Date.now() + 48000;
+  const deadline = Date.now() + 50000;
+  const models = await discoverModels(geminiKey);
+  const retryable = [];
   let lastError = "";
 
   for (const model of models) {
     const remaining = deadline - Date.now();
-    if (remaining < 4000) {
-      console.log(`Stopping fallback loop; only ${remaining}ms left`);
+    if (remaining < 4000) break;
+
+    const res = await callModel(model, prompt, geminiKey, Math.min(18000, remaining));
+    if (res.ok) return res.text;
+
+    lastError = res.error;
+    if (res.status === 503 || res.status === 429) {
+      retryable.push(model);
+    } else if (res.status === 404 || res.status === 400 || res.status === 0) {
+      continue;
+    } else {
       break;
-    }
-
-    const timeoutMs = Math.min(18000, remaining);
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`;
-
-    const generationConfig = { temperature: 0.2 };
-    if (model.includes("2.5-flash")) {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
-    }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const startedAt = Date.now();
-
-    try {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig
-        }),
-        signal: controller.signal
-      });
-
-      const elapsed = Date.now() - startedAt;
-      const responseText = await response.text();
-      console.log(`[${model}] status=${response.status} elapsed=${elapsed}ms`);
-
-      if (response.ok) {
-        return extractGeminiText(responseText);
-      }
-
-      lastError = `ERROR (${model} - ${response.status}): ${responseText.slice(0, 300)}`;
-      console.error(lastError);
-
-      if (![503, 429, 404, 400].includes(response.status)) {
-        break;
-      }
-    } catch (err) {
-      const elapsed = Date.now() - startedAt;
-      const reason = err.name === "AbortError" ? `timeout after ${timeoutMs}ms` : err.message;
-      lastError = `ERROR (${model}): ${reason}`;
-      console.error(`[${model}] ${reason} (elapsed=${elapsed}ms)`);
-    } finally {
-      clearTimeout(timer);
     }
   }
 
-  return lastError || "ERROR: All Gemini models failed or timed out.";
+  // Brief retry on overloaded models if time remains
+  if (retryable.length > 0 && deadline - Date.now() > 8000) {
+    await new Promise((r) => setTimeout(r, 1500));
+    for (const model of retryable.slice(0, 2)) {
+      const remaining = deadline - Date.now();
+      if (remaining < 4000) break;
+
+      const res = await callModel(model, prompt, geminiKey, Math.min(15000, remaining));
+      if (res.ok) return res.text;
+      lastError = res.error;
+    }
+  }
+
+  return lastError || "ERROR: All available Gemini models failed or timed out.";
 }
 
 function extractGeminiText(responseBody) {
